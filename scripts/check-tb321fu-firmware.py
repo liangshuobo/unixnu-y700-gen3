@@ -15,7 +15,15 @@ OVERLAY = DEVICE / 'firmware/overlay'
 
 
 def main():
-    uefi = Path(os.environ['UNIXNU_UEFI'])
+    if any(arg in ('-h', '--help') for arg in sys.argv[1:]):
+        print('usage: UNIXNU_UEFI=<uefi-sheng checkout> check-tb321fu-firmware.py')
+        return 0
+    uefi_value = os.environ.get('UNIXNU_UEFI')
+    if not uefi_value:
+        print('check-tb321fu-firmware.py: set UNIXNU_UEFI to the uefi-sheng checkout',
+              file=sys.stderr)
+        return 2
+    uefi = Path(uefi_value)
     failures = []
     for source in sorted(p for p in OVERLAY.rglob('*') if p.is_file()):
         deployed = uefi / source.relative_to(OVERLAY)
