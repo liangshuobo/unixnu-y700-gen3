@@ -92,6 +92,7 @@ static NativeAdrenoAbiDeviceInfo deviceInfo = {0x43051401, 0x300000, 0x1000000, 
                                                GpuClientVaStart, (1ull << kCpInputBits) - GpuClientVaStart, 16, 6, 1,
                                                4, NativeAdrenoDeviceClientIova, 0};
 static volatile uint32_t irqStreak, irqFatal, irqCp, irqProtect, irqHw, irqRbbm, irqMasked, faultCalls;
+static volatile uint32_t irqLastStatus, irqLastProgress;
 
 static uint64_t ringNow(void *)
 {
@@ -108,6 +109,12 @@ static int ringIdle(void *)
 
 static int timeRead(void *, uint32_t reg, uint32_t *value)
 {
+    if (!value || (reg != NativeAdrenoTimer::cpLowRegister() && reg != NativeAdrenoTimer::cpHighRegister())) {
+        return kIOReturnBadArgument;
+    }
+    if (mmioRead(gmu.core, kSptprac) & kGxOff) {
+        return kIOReturnNotReady;
+    }
     *value = gpuRead(reg);
     return 0;
 }
@@ -119,6 +126,14 @@ static void spiMask(uint32_t cause)
 {
     irqMasked = cause;
     armcpu_spi_mask(kGpuIntid, true);
+}
+
+static uint32_t irqProgress(void)
+{
+    if (mmioRead(gmu.core, kSptprac) & kGxOff) {
+        return UINT32_MAX;
+    }
+    return gpuRead(kRRbRptr);
 }
 
 static void gpuInterrupt(void *)
@@ -136,14 +151,29 @@ static void gpuInterrupt(void *)
         }
         return;
     }
-    __atomic_store_n(&irqStreak, 0u, __ATOMIC_RELAXED);
     if (status & kFatal) {
+        __atomic_store_n(&irqLastStatus, 0u, __ATOMIC_RELAXED);
+        __atomic_store_n(&irqStreak, 0u, __ATOMIC_RELAXED);
         irqCp = gpuRead(kRCpInterrupt);
         irqProtect = gpuRead(kRProtectStatus);
         irqHw = gpuRead(kRHwFault);
         irqRbbm = gpuRead(kRStatus);
         __atomic_store_n(&irqFatal, status, __ATOMIC_RELEASE);
         gpuWrite(kRIntMask, kIntMask & ~kFatal);
+    } else {
+        const uint32_t progress = irqProgress();
+        if (status != __atomic_load_n(&irqLastStatus, __ATOMIC_RELAXED) ||
+            progress != __atomic_load_n(&irqLastProgress, __ATOMIC_RELAXED)) {
+            __atomic_store_n(&irqLastStatus, status, __ATOMIC_RELAXED);
+            __atomic_store_n(&irqLastProgress, progress, __ATOMIC_RELAXED);
+            __atomic_store_n(&irqStreak, 0u, __ATOMIC_RELAXED);
+        } else if (__atomic_add_fetch(&irqStreak, 1u, __ATOMIC_RELAXED) > kStorm) {
+            gpuWrite(kRIntMask, 0);
+            gpuWrite(kRIntClear, status);
+            barrier();
+            spiMask(kMaskStorm);
+            return;
+        }
     }
     gpuWrite(kRIntClear, status);
     barrier();
@@ -505,6 +535,20 @@ static void clientReport(void)
     }
     printf("tb321fu gpu: metal calls, mailbox %u, unrecorded %u\n", native_adreno_metal_diag.mb_calls,
            native_adreno_client_unrecorded);
+    {
+        char marks[256];
+        int used = snprintf(marks, sizeof(marks), "tb321fu gpu: metal diag, calls %u last %u %08x inflight %u marks %u ",
+                            native_adreno_metal_diag.calls, native_adreno_metal_diag.last_selector,
+                            native_adreno_metal_diag.last_status, native_adreno_metal_diag.inflight,
+                            native_adreno_metal_diag.marks_total);
+        for (unsigned index = 0; index < 16 && used > 0 && static_cast<size_t>(used) < sizeof(marks); index++) {
+            used += snprintf(marks + used, sizeof(marks) - static_cast<size_t>(used), "%08x",
+                             native_adreno_metal_diag.marks[index]);
+        }
+        printf("%s\n", marks);
+    }
+    printf("tb321fu gpu: metal result, %.63s\n", native_adreno_metal_diag.report);
+    printf("tb321fu gpu: metal turnip, %.63s\n", native_adreno_metal_diag.report2);
     printf("tb321fu gpu: metal imports, calls %llu refused %llu last %08llx stage %llu, alive %u kib %u peak %u "
            "made %u\n", (unsigned long long)native_adreno_import_diag[0],
            (unsigned long long)native_adreno_import_diag[1], (unsigned long long)native_adreno_import_diag[2],
@@ -668,6 +712,8 @@ const char *tb321fu::levelTen(Ladder &, char *fields, size_t size)
     uint32_t set[5] = {}, counts[2][3] = {}, observed[2] = {}, irq = 0, published = UINT32_MAX, base = 0;
     unsigned tries = 0;
     IOReturn kext = kIOReturnSuccess, attached = kIOReturnSuccess, timed = kIOReturnSuccess;
+    bool irqAttached = false;
+    bool submitAttached = false, timerAttached = false;
     NativeAdrenoVm *vm = NativeAdrenoGpuContextVm();
     IOService *platform = IOService::getPlatform();
     const char *verdict = nullptr;
@@ -714,6 +760,8 @@ const char *tb321fu::levelTen(Ladder &, char *fields, size_t size)
         stepLine(10, 3, "submit", text);
         attached = vm ? submitter.attach(vm, &cpRing) : kIOReturnNotReady;
         timed = cpTimer.attach(&kTimeIo, NativeAdrenoTimeCp);
+        submitAttached = !attached;
+        timerAttached = !timed;
         if (attached || timed) {
             verdict = "refused (submit)";
         }
@@ -732,8 +780,11 @@ const char *tb321fu::levelTen(Ladder &, char *fields, size_t size)
         stepLine(10, 5, "irq", text);
         if (armcpu_spi_attach(kGpuIntid, false, gpuInterrupt, nullptr, &irq, nullptr)) {
             verdict = "refused (irq attach)";
-        } else if ((irq & 7) != 3) {
-            verdict = "refused (irq config)";
+        } else {
+            irqAttached = true;
+            if ((irq & 7) != 3) {
+                verdict = "refused (irq config)";
+            }
         }
     }
     gxRefusal(verdict);
@@ -785,7 +836,27 @@ const char *tb321fu::levelTen(Ladder &, char *fields, size_t size)
         verdict = "refused (gmu smmu fault)";
     }
     if (verdict && onPlatform) {
+        native_adreno_set_restart(nullptr, nullptr);
         accelerator->detach(platform);
+    }
+    // `published` is UINT32_MAX until publish runs, 0 once the service is live. A live service
+    // still holds the submitter and the timer, so they may only be taken back when publish did
+    // not hand them over. Leaving one of the two attached would make a later attempt fail with
+    // kIOReturnBusy, so each is tracked on its own.
+    if (verdict && published != 0) {
+        if (timerAttached) {
+            cpTimer.detach();
+        }
+        if (submitAttached) {
+            submitter.detach();
+        }
+    }
+    if (verdict && irqAttached) {
+        if (!(mmioRead(gmu.core, kSptprac) & kGxOff)) {
+            gpuWrite(kRIntMask, 0);
+            gpuWrite(kRIntClear, kIntMask);
+        }
+        armcpu_spi_mask(kGpuIntid, true);
     }
     if (verdict) {
         OSSafeReleaseNULL(accelerator);
