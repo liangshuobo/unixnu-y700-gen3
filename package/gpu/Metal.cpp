@@ -26,6 +26,7 @@ extern "C" unsigned native_adreno_accelerator_instance_size(void);
 extern "C" IOReturn native_adreno_publish(NativeAdrenoVm *, NativeAdrenoSubmit *, NativeAdrenoRing *,
                                          const NativeAdrenoRingClock *, const NativeAdrenoTimer *,
                                          const NativeAdrenoAbiDeviceInfo *, uint32_t, uint32_t);
+extern "C" IOService *native_adreno_published_service(void);
 extern "C" void native_adreno_set_restart(NativeAdrenoRestart restart, void *cookie);
 extern "C" void native_adreno_gpu_interrupt(uint32_t status);
 extern "C" uint32_t native_adreno_publish_stats(uint32_t *closed);
@@ -78,6 +79,9 @@ volatile uint32_t native_gpu_dcvs[15];
 
 static const uint32_t kGpuIntid = 332, kIntMask = 0x33d283c2, kFatal = 0x33c002c2, kRIntClear = 0x37, kStorm = 10000;
 static const uint32_t kMaskAllOnes = 2, kMaskStorm = 3, kAcceleratorBytes = 136, kCpChecks = 5;
+static const char *const kSandboxGrantProcesses =
+    "WindowServer,loginwindow,MenuBarAgent,Language Chooser,Setup Assistant,SetupAssistant,"
+    "Installer Progress,backboardd,SpringBoard,SystemUIServer,ControlCenter,Dock,Finder,WallpaperAgent";
 static const uint64_t kCoherenceIova = 0x18000000;
 static const uint32_t kRIb1Base = 0x928, kRIb1Rem = 0x92a, kRIb2Base = 0x92b, kRIb2Rem = 0x92d, kRBvRptr = 0xa66;
 static const uint32_t kRRoqIb1 = 0x93a, kRRoqIb2 = 0x93b, kRRoqAvail1 = 0x949, kRRoqAvail2 = 0x94a, kRPerfCp0 = 0x300;
@@ -535,6 +539,13 @@ static void clientReport(void)
     }
     printf("tb321fu gpu: metal calls, mailbox %u, unrecorded %u\n", native_adreno_metal_diag.mb_calls,
            native_adreno_client_unrecorded);
+    printf("tb321fu gpu: metal access, ext %x probes %x tunnel %x sel %x %08x in %x out %x, mb %x %x, "
+           "macf %x res %x type %x attach %u\n", native_adreno_metal_diag.ext_entries,
+           native_adreno_metal_diag.probes, native_adreno_metal_diag.tunnel_calls,
+           native_adreno_metal_diag.ext_selector, native_adreno_metal_diag.ext_status,
+           native_adreno_metal_diag.ext_in, native_adreno_metal_diag.ext_out, native_adreno_metal_diag.mb_maps,
+           native_adreno_metal_diag.mb_calls, native_adreno_metal_diag.chk_macf, native_adreno_metal_diag.chk_res,
+           native_adreno_metal_diag.chk_type, native_adreno_metal_diag.attach_status);
     {
         char marks[256];
         int used = snprintf(marks, sizeof(marks), "tb321fu gpu: metal diag, calls %u last %u %08x inflight %u marks %u ",
@@ -748,6 +759,7 @@ const char *tb321fu::levelTen(Ladder &, char *fields, size_t size)
             accelerator = native_adreno_accelerator_allocate();
             if (!accelerator || !accelerator->init() ||
                 !accelerator->setProperty("MetalPluginName", "NativeAdrenoMetal") ||
+                !accelerator->setProperty("NativeSandboxGrantProcess", kSandboxGrantProcesses) ||
                 !accelerator->setProperty("MetalPluginClassName", "NativeAdrenoMetalDevice")) {
                 OSSafeReleaseNULL(accelerator);
                 verdict = "refused (class)";
@@ -806,6 +818,11 @@ const char *tb321fu::levelTen(Ladder &, char *fields, size_t size)
         native_adreno_set_restart(restartHook, nullptr);
         published = static_cast<uint32_t>(native_adreno_publish(vm, &submitter, &cpRing, &kClock, &cpTimer, &deviceInfo,
                                                                 kCpInputBits, kCpOutputBits));
+        if (!published) {
+            if (IOService *service = native_adreno_published_service()) {
+                service->setProperty("NativeSandboxGrantProcess", kSandboxGrantProcesses);
+            }
+        }
         bool steps = false;
         for (unsigned index = 0; index < kCpChecks; index++) {
             steps |= native_adreno_cp_check[index] != 0;
