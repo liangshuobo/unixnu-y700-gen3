@@ -117,7 +117,7 @@ findings = ["The A7xx GPU has no chip id register: Linux takes the Adreno 750's 
 completion = ["A known frame renders through Metal."]
 limits = ["Levels 1 to 10 only: no ACD, IFPC, preemption, DCVS or GPU reset, so a GPU hang ends the GPU for the boot and the jobs it held keep their buffers. The GPU stays at the row level 7 voted for the boot, 231 MHz without tb321fu-gpu-level and 680 MHz at stages 7p-first and 7p, the CX, MX and crypto bandwidth votes are never withdrawn, and the buffers and tables of the GMU and the command processor and the zap's metadata buffer stay wired for the boot.", "Level 10's copy tests cover memory the CPU writes and the GPU reads. An import the GPU writes is not tested, so a stale line from one shows on the screen and not in the logs."]
 next_action = ["A stage 7p-first boot at row 8: the level 7 step 4 line, the metal ring, jobs and checks lines, and at a fault the hung job, live and stall lines; then row 11 if a near miss shows at row 8."]
-evidence = []
+evidence = [{kind = "source", reference = "package/gpu/Gpu.cpp", result = "smcCall waits up to 30 s for TrustZone's kScmInterrupted resumes, yielding every 64 resumes, so PAS_INIT_IMAGE can finish its zap load instead of failing after 21 resumes."}]
 
 [[area]]
 id = "network"

@@ -3,6 +3,7 @@
 #include <IOKit/IOBufferMemoryDescriptor.h>
 #include <IOKit/IOLib.h>
 #include <IOKit/IOMemoryDescriptor.h>
+#include <kern/clock.h>
 #include <kern/task.h>
 #include <kern/thread.h>
 #include <libkern/crypto/sha2.h>
@@ -129,6 +130,7 @@ static const size_t kCpBytes[kCpBuffers] = {0x15000, GpuRingBytes, GpuPageBytes,
 static const uint64_t kScmGpuInitRegs = 0x42002801, kScmIsAvailable = 0x42000601, kScmApertureCall = 0x02000c1b;
 static const uint64_t kScmSmc64 = 0x40000000, kScmInterrupted = 1, kGpuInitRegs = 0x9;
 static const int64_t kScmBusy = -12;
+static const uint64_t kScmInterruptedWaitNs = 30ull * 1000 * 1000 * 1000;
 static const uint32_t kSqeMode = 0644, kSqeBytes = 85044;
 __attribute__((used)) static const char kSqeName[] = "firmware/gen70900_sqe.fw";
 __attribute__((used)) static const char kSqeSha256[] =
@@ -1916,18 +1918,27 @@ static int64_t smcCall(uint64_t function, uint64_t arguments, uint64_t a2, uint6
     for (unsigned retries = 0;; retries++) {
         uint64_t cookie = 0, first = function;
         Smc answer = {};
-        // TrustZone may answer kScmInterrupted for as long as it likes; the outer loop bounds
-        // kScmBusy only, so this one needs a bound of its own or the ladder hangs with no line.
-        for (unsigned resumes = 0; resumes <= 20; resumes++) {
+        const uint64_t began = mach_absolute_time();
+        // PAS_INIT_IMAGE hashes and authenticates the zap in TrustZone, which can take many
+        // interrupted resumes. Bound by wall time rather than an attempt count.
+        bool interrupted = false;
+        for (unsigned resumes = 0;; resumes++) {
             answer = smcOnce(first, arguments, a2, a3, a4, a5, cookie);
             first = kScmInterrupted;
             if (answer.x0 != kScmInterrupted) {
                 break;
             }
+            if ((resumes & 0x3f) == 0x3f) {
+                IOSleep(1);
+            }
+            uint64_t waited = 0;
+            absolutetime_to_nanoseconds(mach_absolute_time() - began, &waited);
+            if (waited >= kScmInterruptedWaitNs) {
+                interrupted = true;
+                break;
+            }
         }
-        // The loop leaves x0 at kScmInterrupted only when it ran out, so give the caller the
-        // busy answer it already knows how to refuse rather than a value it never expects.
-        if (answer.x0 == kScmInterrupted) {
+        if (interrupted) {
             result = answer.x1;
             return static_cast<int64_t>(kScmBusy);
         }
