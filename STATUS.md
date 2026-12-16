@@ -1,7 +1,13 @@
-# TB321FU 7p 事实页
+# TB321FU 7p/7s 事实页
 
-更新：2026-12-14。只记录已经发生、已经上机或代码里已有的事实。
+更新：2026-12-16。只记录已经发生、已经上机或代码里已有的事实。
 原理见工作区 `docs/PRINCIPLES.md`。
+
+本工作树已同步上游 `seilent/UniXNU-tb321fu` 的 `y700-unixnu-step5@0016bd8`
+（7q/7r/7s）：触摸接入 NT36523N（GPI DMA on SE4/GPII 2），7r-first 上机时触摸
+到达 DriverKit `AppleUserHIDEventDriver` 但指针未动，7s-first 尚未上机；
+上游下一步是启动 7s-first 验证触摸绑定与指针。本地 7p-grant 仍保留首启
+Language Chooser 真机证据；本地改动尚未提交/推送。
 
 ## 现在是什么
 
