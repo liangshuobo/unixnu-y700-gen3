@@ -54,6 +54,7 @@ def main():
     parser = argparse.ArgumentParser(prog='check-tb321fu-seed.py')
     parser.add_argument('--unixnu', required=True, type=Path)
     parser.add_argument('--volume-uuid', required=True)
+    parser.add_argument('--expect-user', default=None)
     parser.add_argument('seed', type=Path)
     args = parser.parse_args()
     sys.path.insert(0, str(args.unixnu / 'drivers/DarwinBoot/Test'))
@@ -101,16 +102,29 @@ def main():
     if failed:
         raise SystemExit('hdiutil detach failed: ' + '; '.join(failed))
 
-    failures = [name for name, bad in (
-        ('volume_uuid', (report['volume_uuid'] or '').upper() != args.volume_uuid.upper()),
-        ('accounts', report['accounts'] is None or report['accounts']),
-        ('homes', report['homes'] is None or report['homes']),
-        ('loginwindow_symlink', report['loginwindow_symlink']),
-        ('auto_login_user', report['auto_login_user'] is not None),
-        ('kcpassword', report['kcpassword']),
-        ('setup_done', report['setup_done']),
-        ('setup_skip', report['setup_skip']),
-    ) if bad]
+    if args.expect_user:
+        want = args.expect_user
+        failures = [name for name, bad in (
+            ('volume_uuid', (report['volume_uuid'] or '').upper() != args.volume_uuid.upper()),
+            ('accounts', report['accounts'] != [{'name': want, 'uid': 501}]),
+            ('homes', report['homes'] != [want]),
+            ('loginwindow_symlink', report['loginwindow_symlink']),
+            ('auto_login_user', report['auto_login_user'] != want),
+            ('kcpassword', not report['kcpassword']),
+            ('setup_done', not report['setup_done']),
+            ('setup_skip', not report['setup_skip']),
+        ) if bad]
+    else:
+        failures = [name for name, bad in (
+            ('volume_uuid', (report['volume_uuid'] or '').upper() != args.volume_uuid.upper()),
+            ('accounts', report['accounts'] is None or report['accounts']),
+            ('homes', report['homes'] is None or report['homes']),
+            ('loginwindow_symlink', report['loginwindow_symlink']),
+            ('auto_login_user', report['auto_login_user'] is not None),
+            ('kcpassword', report['kcpassword']),
+            ('setup_done', report['setup_done']),
+            ('setup_skip', report['setup_skip']),
+        ) if bad]
     report['result'] = 'FAIL' if failures else 'PASS'
     report['failures'] = failures
     print(json.dumps(report, indent=2))

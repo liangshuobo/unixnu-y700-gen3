@@ -20,6 +20,7 @@ env:
 
 jobs:
   kernel:
+    if: false
     runs-on: macos-26
     timeout-minutes: 180
     steps:
@@ -605,10 +606,10 @@ jobs:
           py=$(command -v python3)
           out=../out/data-seed
           mkdir -p build "$out"
-          sudo "$py" scripts/make-macos-data-seed.py "$OS_IMAGE" "$out/data.dbr" --gib "$DATA_GIB" --volume-uuid "$uuid"
-          sudo "$py" scripts/make-macos-data-seed.py "$OS_IMAGE" "$out/data-ram.dbr" --gib "$RAM_DATA_GIB" --volume-uuid "$uuid"
-          sudo "$py" ../device/scripts/check-tb321fu-seed.py --unixnu . --volume-uuid "$uuid" "$out/data.dbr" | tee "$out/seed-check.json"
-          sudo "$py" ../device/scripts/check-tb321fu-seed.py --unixnu . --volume-uuid "$uuid" "$out/data-ram.dbr" | tee "$out/seed-check-ram.json"
+          sudo "$py" scripts/make-macos-data-seed.py "$OS_IMAGE" "$out/data.dbr" --gib "$DATA_GIB" --volume-uuid "$uuid" --skip-setup --user 'unixnu:unixnu' --auto-login
+          sudo "$py" scripts/make-macos-data-seed.py "$OS_IMAGE" "$out/data-ram.dbr" --gib "$RAM_DATA_GIB" --volume-uuid "$uuid" --skip-setup --user 'unixnu:unixnu' --auto-login
+          sudo "$py" ../device/scripts/check-tb321fu-seed.py --unixnu . --volume-uuid "$uuid" --expect-user unixnu "$out/data.dbr" | tee "$out/seed-check.json"
+          sudo "$py" ../device/scripts/check-tb321fu-seed.py --unixnu . --volume-uuid "$uuid" --expect-user unixnu "$out/data-ram.dbr" | tee "$out/seed-check-ram.json"
           cd "$out"
           python3 - <<'PY'
           import json, os
