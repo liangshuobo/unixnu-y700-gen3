@@ -83,6 +83,7 @@ struct Counts {
     uint32_t frames, latches, rises, unlatched, good, fresh, gap, last;
     uint32_t reports, contacts, releases, faults, sums, status, idle, errors;
     uint32_t inRange, changed, lifts;
+    uint32_t moves, clicks, drags, scrolls;
 };
 
 struct Upload {
@@ -100,11 +101,10 @@ public:
     IOReturn newReportDescriptor(IOMemoryDescriptor **descriptor) const override;
     IOReturn getReport(IOMemoryDescriptor *report, IOHIDReportType type, IOOptionBits options) override
     {
-        if (!report || type != kIOHIDReportTypeFeature || (options & 0xff) != touch::kFeatureId) {
-            return kIOReturnUnsupported;
-        }
-        const uint8_t bytes[2] = {touch::kFeatureId, touch::kContacts};
-        return report->writeBytes(0, bytes, sizeof(bytes)) == sizeof(bytes) ? kIOReturnSuccess : kIOReturnNoSpace;
+        (void)report;
+        (void)type;
+        (void)options;
+        return kIOReturnUnsupported;
     }
     OSString *newTransportString() const override
     {
@@ -679,7 +679,8 @@ static bool digitizerPair(IORegistryEntry *driver)
     OSObject *usageValue = driver->copyProperty("PrimaryUsage");
     OSNumber *page = OSDynamicCast(OSNumber, pageValue);
     OSNumber *usage = OSDynamicCast(OSNumber, usageValue);
-    const bool paired = page && usage && page->unsigned32BitValue() == 0x0d && usage->unsigned32BitValue() == 4;
+    const bool paired =
+        page && usage && page->unsigned32BitValue() == touch::kUsagePage && usage->unsigned32BitValue() == touch::kUsage;
     OSSafeReleaseNULL(usageValue);
     OSSafeReleaseNULL(pageValue);
     return paired;
@@ -728,11 +729,8 @@ static void boundLine(IORegistryEntry *driver)
 
 static void publishOn(IORegistryEntry *entry)
 {
-    entry->setProperty("Built-In", true);
-    entry->setProperty("DisplayIntegrated", true);
-    entry->setProperty("displayUUID", uuid);
-    entry->setProperty("PrimaryUsagePage", 0x0dull, 32);
-    entry->setProperty("PrimaryUsage", 4ull, 32);
+    entry->setProperty("PrimaryUsagePage", static_cast<uint64_t>(touch::kUsagePage), 32);
+    entry->setProperty("PrimaryUsage", static_cast<uint64_t>(touch::kUsage), 32);
 }
 
 static void below(IORegistryEntry *entry, unsigned depth, const char **names, unsigned &count)
@@ -837,16 +835,14 @@ static bool numberSet(OSDictionary *dict, const char *key, uint32_t value)
 
 static OSDictionary *personalityNew(uint32_t product)
 {
-    OSDictionary *dict = OSDictionary::withCapacity(12);
+    OSDictionary *dict = OSDictionary::withCapacity(10);
     const bool built = dict && textSet(dict, kIOClassKey, "IOHIDEventDriver") &&
                        textSet(dict, kIOProviderClassKey, "IOHIDInterface") &&
                        textSet(dict, kCFBundleIdentifierKey, "com.apple.iokit.IOHIDFamily") &&
                        numberSet(dict, "VendorID", touch::kVendorId) && numberSet(dict, "ProductID", product) &&
                        textSet(dict, "Transport", touch::kTransport) &&
                        numberSet(dict, "DeviceUsagePage", touch::kUsagePage) &&
-                       numberSet(dict, "DeviceUsage", touch::kUsage) && textSet(dict, "displayUUID", uuid) &&
-                       dict->setObject("Built-In", kOSBooleanTrue) &&
-                       dict->setObject("DisplayIntegrated", kOSBooleanTrue) &&
+                       numberSet(dict, "DeviceUsage", touch::kUsage) &&
                        numberSet(dict, kIOProbeScoreKey, static_cast<uint32_t>(touch::kProbeScore));
     if (!built) {
         OSSafeReleaseNULL(dict);
@@ -967,10 +963,7 @@ static Tb321fuTouch *hidStart(uint32_t product, IOBufferMemoryDescriptor *&repor
     bool attached = false, started = false, registered = false;
     if (device && report && device->init()) {
         device->product = product;
-        device->setProperty("Built-In", true);
-        device->setProperty("DisplayIntegrated", true);
-        device->setProperty("displayUUID", uuid);
-        device->setProperty("kUSBContainerID", uuid);
+        device->setProperty("HIDDefaultBehavior", true);
         if (!personalityAdd(product)) {
             OSSafeReleaseNULL(resource);
             OSSafeReleaseNULL(object);
@@ -1019,8 +1012,33 @@ static void contactLine(unsigned &lines, unsigned id, const char *what, uint16_t
     }
 }
 
-static void frameUse(const uint8_t *frame, touch::Slots &slots, Tb321fuTouch *device,
-                     IOBufferMemoryDescriptor *report, uint8_t *sent, unsigned &lines)
+static void pointerSend(Tb321fuTouch *device, IOBufferMemoryDescriptor *report, const touch::PointerOut &out)
+{
+    if (!out.count || !device || !__atomic_load_n(&kernelBound, __ATOMIC_ACQUIRE)) {
+        return;
+    }
+    bool sentAny = false;
+    for (unsigned at = 0; at < out.count; at++) {
+        memcpy(report->getBytesNoCopy(), out.bytes[at], touch::kReportBytes);
+        if (device->handleReport(report, kIOHIDReportTypeInput, 0) != kIOReturnSuccess) {
+            continue;
+        }
+        counts.reports++;
+        sentAny = true;
+    }
+    if (sentAny) {
+        counts.moves += out.moves;
+        counts.clicks += out.clicks;
+        counts.drags += out.drags;
+        counts.scrolls += out.scrolls;
+        counts.inRange += out.moves;
+        counts.changed += out.clicks + out.drags;
+        counts.lifts += out.scrolls;
+    }
+}
+
+static void frameUse(const uint8_t *frame, touch::Slots &slots, touch::PointerState &pointer, uint32_t now,
+                     Tb321fuTouch *device, IOBufferMemoryDescriptor *report, unsigned &lines)
 {
     const touch::Frame parsed = touch::frameParse(frame);
     switch (parsed.kind) {
@@ -1039,8 +1057,7 @@ static void frameUse(const uint8_t *frame, touch::Slots &slots, Tb321fuTouch *de
     default:
         break;
     }
-    touch::Reports reports;
-    const touch::Change change = touch::reportPack(slots, parsed, reports);
+    const touch::Change change = touch::slotsUpdate(slots, parsed);
     counts.contacts += change.downs;
     counts.releases += change.ups;
     for (unsigned id = 1; id <= touch::kContacts; id++) {
@@ -1051,21 +1068,9 @@ static void frameUse(const uint8_t *frame, touch::Slots &slots, Tb321fuTouch *de
             contactLine(lines, id, "up", slots.x[id], slots.y[id]);
         }
     }
-    if (!device || !__atomic_load_n(&kernelBound, __ATOMIC_ACQUIRE)) {
-        return;
-    }
-    for (unsigned at = reports.first; at < reports.first + reports.count; at++) {
-        memcpy(report->getBytesNoCopy(), reports.bytes[at], touch::kReportBytes);
-        if (device->handleReport(report, kIOHIDReportTypeInput, 0) != kIOReturnSuccess) {
-            continue;
-        }
-        const touch::Sent counted = touch::reportCount(reports.bytes[at], sent);
-        counts.reports++;
-        counts.inRange += counted.inRange;
-        counts.changed += counted.changed;
-        counts.lifts += counted.lifts;
-        memcpy(sent, reports.bytes[at], touch::kReportBytes);
-    }
+    touch::PointerOut out;
+    touch::pointerStep(pointer, parsed, now, out);
+    pointerSend(device, report, out);
 }
 
 static void eventsLine(IOService *device)
@@ -1111,7 +1116,8 @@ static void eventsLine(IOService *device)
 static void touchLoop(uint32_t started, uint32_t product)
 {
     touch::Slots slots = {};
-    uint8_t frame[touch::kFrameBytes], last[touch::kFrameBytes] = {}, sent[touch::kReportBytes] = {};
+    touch::PointerState pointer = {};
+    uint8_t frame[touch::kFrameBytes], last[touch::kFrameBytes] = {};
     Tb321fuTouch *device = nullptr;
     IOBufferMemoryDescriptor *report = nullptr;
     unsigned lines = 0;
@@ -1124,6 +1130,9 @@ static void touchLoop(uint32_t started, uint32_t product)
             refuse("hid driver");
         }
         now = uptimeMs();
+        touch::PointerOut tickOut;
+        touch::pointerTick(pointer, now, tickOut);
+        pointerSend(device, report, tickOut);
         const uint32_t status = mmioRead(tlmm[kIrq], kIntrStatus), level = mmioRead(tlmm[kIrq], kIo);
         if ((level & kIoIn) && !(io & kIoIn)) {
             counts.rises++;
@@ -1163,7 +1172,7 @@ static void touchLoop(uint32_t started, uint32_t product)
                 lastLatch = now;
                 counts.last = now;
                 latchedSince = false;
-                frameUse(frame, slots, device, report, sent, lines);
+                frameUse(frame, slots, pointer, now, device, report, lines);
             }
             if (!rc) {
                 memcpy(last, frame, sizeof(frame));
@@ -1190,6 +1199,8 @@ static void touchLoop(uint32_t started, uint32_t product)
             printf("tb321fu touch: reports %u contacts %u releases %u, faults %u sum %u status %u idle %u, spi errors "
                    "%u\n", counts.reports, counts.contacts, counts.releases, counts.faults, counts.sums, counts.status,
                    counts.idle, counts.errors);
+            printf("tb321fu touch: mouse rel, moves %u clicks %u drags %u scrolls %u, buttons %u\n", counts.moves,
+                   counts.clicks, counts.drags, counts.scrolls, static_cast<unsigned>(pointer.buttons));
             if (device) {
                 eventsLine(device);
             }

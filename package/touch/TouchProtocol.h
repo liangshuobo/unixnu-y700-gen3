@@ -8,10 +8,13 @@ namespace touch {
 
 static const unsigned kContacts = 10, kContactBytes = 6, kSumBytes = 65, kFrameBytes = 79, kStatusId = 30;
 static const uint16_t kMaxX = 15999, kMaxY = 25599;
-static const unsigned kReportBytes = 62, kReportId = 1, kFeatureId = 2;
-static const uint32_t kUsagePage = 0x0d, kUsage = 4, kVendorId = 0;
+static const unsigned kReportBytes = 8, kReportId = 1, kFeatureId = 2;
+static const uint32_t kUsagePage = 0x01, kUsage = 0x02, kVendorId = 0;
 static const int32_t kProbeScore = 1000000;
 static const char kTransport[] = "SPI", kManufacturer[] = "Novatek";
+static const int32_t kPointerDiv = 10, kScrollDiv = 160;
+static const int32_t kTapDeadzone = 80, kTapMoveMax = 280, kTwoTapMoveMax = 360, kDragRadius = 420;
+static const uint32_t kPointerGapMs = 250, kTapMaxMs = 260, kTwoTapMaxMs = 300, kDragWindowMs = 280, kClickHoldMs = 24;
 
 static const uint32_t kRcg = 0x183c8, kCmdDfsr = kRcg + 0x14, kPerfDfsr = kRcg + 0x1c, kPerfM = kRcg + 0x5c;
 static const uint32_t kPerfN = kRcg + 0x9c, kDfsEnable = 1u << 0;
@@ -84,6 +87,21 @@ struct Change {
 
 struct Reports {
     unsigned first, count;
+    uint8_t bytes[2][kReportBytes];
+};
+
+struct PointerState {
+    uint8_t fingers, maxFingers, buttons, pendingClickButton;
+    uint8_t ids[kContacts];
+    int32_t avgX, avgY, downX, downY, maxDrift;
+    int32_t remX, remY, remScrollX, remScrollY;
+    int32_t lastTapX, lastTapY;
+    uint32_t lastFrameMs, touchStartMs, lastTapUpMs, releaseAtMs;
+    bool gestureActive, tapEligible, moved, dragging, lastTapValid;
+};
+
+struct PointerOut {
+    unsigned count, moves, clicks, drags, scrolls;
     uint8_t bytes[2][kReportBytes];
 };
 
@@ -167,18 +185,13 @@ struct Paths {
 };
 
 static const uint8_t kDescriptor[] = {
-    0x05, 0x0d, 0x09, 0x04, 0xa1, 0x01, 0x85, 0x01,
-#define TOUCH_FINGER                                                                                                  \
-    0x05, 0x0d, 0x09, 0x22, 0xa1, 0x02, 0x15, 0x00, 0x25, 0x01, 0x35, 0x00, 0x45, 0x00, 0x65, 0x00, 0x55, 0x00,      \
-        0x75, 0x01, 0x95, 0x03, 0x09, 0x42, 0x09, 0x32, 0x09, 0x47, 0x81, 0x02, 0x95, 0x05, 0x81, 0x03, 0x25, 0x7f, \
-        0x75, 0x08, 0x95, 0x01, 0x09, 0x51, 0x81, 0x02, 0x05, 0x01, 0x26, 0x7f, 0x3e, 0x46, 0x9c, 0x04, 0x65, 0x11, \
-        0x55, 0x0e, 0x75, 0x10, 0x09, 0x30, 0x81, 0x02, 0x26, 0xff, 0x63, 0x46, 0x6c, 0x07, 0x09, 0x31, 0x81, 0x02, \
-        0xc0,
-    TOUCH_FINGER TOUCH_FINGER TOUCH_FINGER TOUCH_FINGER TOUCH_FINGER TOUCH_FINGER TOUCH_FINGER TOUCH_FINGER
-    TOUCH_FINGER TOUCH_FINGER
-#undef TOUCH_FINGER
-    0x05, 0x0d, 0x45, 0x00, 0x65, 0x00, 0x55, 0x00, 0x25, 0x0a, 0x75, 0x08, 0x95, 0x01, 0x09, 0x54, 0x81, 0x02,
-    0x85, 0x02, 0x09, 0x55, 0xb1, 0x02, 0xc0};
+    0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x85, 0x01, 0x09, 0x01, 0xa1, 0x00,
+    0x05, 0x09, 0x19, 0x01, 0x29, 0x02, 0x15, 0x00, 0x25, 0x01, 0x75, 0x01, 0x95, 0x02, 0x81, 0x02,
+    0x95, 0x06, 0x81, 0x03,
+    0x05, 0x01, 0x09, 0x30, 0x09, 0x31, 0x16, 0x01, 0x80, 0x26, 0xff, 0x7f, 0x75, 0x10, 0x95, 0x02, 0x81, 0x06,
+    0x05, 0x01, 0x09, 0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06,
+    0x05, 0x0c, 0x0a, 0x38, 0x02, 0x81, 0x06,
+    0xc0, 0xc0};
 
 static inline uint16_t be16(const uint8_t *at)
 {
@@ -244,26 +257,14 @@ static inline bool frameSum(const uint8_t *frame)
     return !sum;
 }
 
-static inline void slotFill(uint8_t *report, unsigned slot, uint8_t flags, uint8_t id, uint16_t x, uint16_t y)
+static inline int32_t abs32(int32_t value)
 {
-    uint8_t *at = report + 1 + slot * kContactBytes;
-    at[0] = flags;
-    at[1] = id;
-    at[2] = (uint8_t)x;
-    at[3] = (uint8_t)(x >> 8);
-    at[4] = (uint8_t)y;
-    at[5] = (uint8_t)(y >> 8);
+    return value < 0 ? -value : value;
 }
 
-static inline Change reportPack(Slots &state, const Frame &frame, Reports &out)
+static inline Change slotsUpdate(Slots &state, const Frame &frame)
 {
     Change change = {};
-    uint8_t *lift = out.bytes[0], *report = out.bytes[1];
-    for (unsigned at = 0; at < kReportBytes; at++) {
-        lift[at] = 0;
-        report[at] = 0;
-    }
-    lift[0] = report[0] = kReportId;
     uint16_t now = 0;
     for (unsigned index = 0; index < frame.count; index++) {
         const Contact &contact = frame.contacts[index];
@@ -278,43 +279,267 @@ static inline Change reportPack(Slots &state, const Frame &frame, Reports &out)
         }
         state.x[contact.id] = contact.x;
         state.y[contact.id] = contact.y;
-        slotFill(lift, change.filled, 7, contact.id, contact.x, contact.y);
-        slotFill(report, change.filled++, 7, contact.id, contact.x, contact.y);
+        change.filled++;
     }
     for (unsigned id = 1; id <= kContacts; id++) {
         const uint16_t bit = (uint16_t)(1u << id);
         if ((state.down & bit) && !(now & bit)) {
             change.ups++;
             change.upIds |= bit;
-            slotFill(lift, change.filled, 6, (uint8_t)id, state.x[id], state.y[id]);
-            slotFill(report, change.filled++, 4, (uint8_t)id, state.x[id], state.y[id]);
+            change.filled++;
         }
     }
     state.down = now;
-    lift[kReportBytes - 1] = report[kReportBytes - 1] = (uint8_t)change.filled;
-    out.first = change.ups ? 0 : 1;
-    out.count = change.filled ? 2 - out.first : 0;
     return change;
 }
 
-static inline Sent reportCount(const uint8_t *report, const uint8_t *last)
+static inline int32_t pointerTake(int32_t &pending, int32_t unit, int32_t limit)
 {
-    Sent sent = {};
-    for (unsigned slot = 0; slot < kContacts; slot++) {
-        const uint8_t *at = report + 1 + slot * kContactBytes, *was = last + 1 + slot * kContactBytes;
-        if (!(at[0] & 2)) {
-            continue;
-        }
-        sent.inRange++;
-        sent.lifts += at[0] == 6;
-        for (unsigned byte = 0; byte < kContactBytes; byte++) {
-            if (at[byte] != was[byte]) {
-                sent.changed++;
-                break;
-            }
+    int32_t steps = pending / unit;
+    if (steps > limit) {
+        steps = limit;
+    } else if (steps < -limit) {
+        steps = -limit;
+    }
+    pending -= steps * unit;
+    return steps;
+}
+
+static inline void pointerEmit(PointerOut &out, uint8_t buttons, int32_t dx, int32_t dy, int32_t wheel, int32_t pan)
+{
+    if (out.count >= 2) {
+        return;
+    }
+    uint8_t *at = out.bytes[out.count++];
+    const uint16_t ux = (uint16_t)(int16_t)dx, uy = (uint16_t)(int16_t)dy;
+    at[0] = kReportId;
+    at[1] = buttons;
+    at[2] = (uint8_t)ux;
+    at[3] = (uint8_t)(ux >> 8);
+    at[4] = (uint8_t)uy;
+    at[5] = (uint8_t)(uy >> 8);
+    at[6] = (uint8_t)(int8_t)wheel;
+    at[7] = (uint8_t)(int8_t)pan;
+}
+
+static inline void pointerTick(PointerState &s, uint32_t nowMs, PointerOut &out)
+{
+    out = {};
+    if (s.pendingClickButton && (int32_t)(nowMs - s.releaseAtMs) >= 0) {
+        s.pendingClickButton = 0;
+        const uint8_t nextButtons = s.dragging ? 1u : 0u;
+        if (nextButtons != s.buttons) {
+            s.buttons = nextButtons;
+            pointerEmit(out, s.buttons, 0, 0, 0, 0);
         }
     }
-    return sent;
+}
+
+static inline void pointerStep(PointerState &s, const Frame &frame, uint32_t nowMs, PointerOut &out)
+{
+    out = {};
+    uint8_t ids[kContacts] = {};
+    uint16_t seen = 0;
+    unsigned count = 0;
+    int32_t sumX = 0, sumY = 0;
+    for (unsigned index = 0; index < frame.count && count < kContacts; index++) {
+        const Contact &contact = frame.contacts[index];
+        const uint16_t bit = (uint16_t)(1u << contact.id);
+        if (seen & bit) {
+            continue;
+        }
+        seen |= bit;
+        unsigned at = count;
+        while (at && ids[at - 1] > contact.id) {
+            ids[at] = ids[at - 1];
+            at--;
+        }
+        ids[at] = contact.id;
+        sumX += contact.x;
+        sumY += contact.y;
+        count++;
+    }
+    const int32_t avgX = count ? sumX / (int32_t)count : 0;
+    const int32_t avgY = count ? sumY / (int32_t)count : 0;
+    const bool paused = s.fingers && (nowMs - s.lastFrameMs > kPointerGapMs);
+    s.lastFrameMs = nowMs;
+
+    if (!count) {
+        if (s.gestureActive) {
+            if (s.dragging) {
+                s.dragging = false;
+                s.lastTapValid = false;
+                s.pendingClickButton = 0;
+                if (s.buttons) {
+                    s.buttons = 0;
+                    pointerEmit(out, 0, 0, 0, 0, 0);
+                }
+            } else if (s.tapEligible) {
+                const uint32_t dur = nowMs - s.touchStartMs;
+                if (s.maxFingers == 1 && dur <= kTapMaxMs && s.maxDrift <= kTapMoveMax) {
+                    if (s.buttons) {
+                        s.buttons = 0;
+                        pointerEmit(out, 0, 0, 0, 0, 0);
+                    }
+                    s.buttons = 1;
+                    s.pendingClickButton = 1;
+                    s.releaseAtMs = nowMs + kClickHoldMs;
+                    s.lastTapValid = true;
+                    s.lastTapUpMs = nowMs;
+                    s.lastTapX = s.avgX;
+                    s.lastTapY = s.avgY;
+                    pointerEmit(out, 1, 0, 0, 0, 0);
+                    out.clicks++;
+                } else if (s.maxFingers == 2 && dur <= kTwoTapMaxMs && s.maxDrift <= kTwoTapMoveMax) {
+                    if (s.buttons) {
+                        s.buttons = 0;
+                        pointerEmit(out, 0, 0, 0, 0, 0);
+                    }
+                    s.buttons = 2;
+                    s.pendingClickButton = 2;
+                    s.releaseAtMs = nowMs + kClickHoldMs;
+                    s.lastTapValid = false;
+                    pointerEmit(out, 2, 0, 0, 0, 0);
+                    out.clicks++;
+                } else {
+                    s.lastTapValid = false;
+                }
+            } else {
+                s.lastTapValid = false;
+            }
+        }
+        s.fingers = 0;
+        s.maxFingers = 0;
+        s.gestureActive = false;
+        s.tapEligible = false;
+        s.moved = false;
+        s.remX = s.remY = s.remScrollX = s.remScrollY = 0;
+        return;
+    }
+
+    if (!s.gestureActive || paused) {
+        if (paused && s.dragging) {
+            s.dragging = false;
+            if (s.buttons) {
+                s.buttons = 0;
+                pointerEmit(out, 0, 0, 0, 0, 0);
+            }
+        }
+        s.gestureActive = true;
+        s.touchStartMs = nowMs;
+        s.maxFingers = (uint8_t)count;
+        s.downX = avgX;
+        s.downY = avgY;
+        s.maxDrift = 0;
+        s.moved = false;
+        s.tapEligible = count <= 2;
+        s.remX = s.remY = s.remScrollX = s.remScrollY = 0;
+        const bool dragStart = count == 1 && s.lastTapValid && (nowMs - s.lastTapUpMs <= kDragWindowMs) &&
+                               (abs32(avgX - s.lastTapX) + abs32(avgY - s.lastTapY) <= kDragRadius);
+        s.lastTapValid = false;
+        if (dragStart) {
+            if (s.pendingClickButton) {
+                s.pendingClickButton = 0;
+                if (s.buttons) {
+                    s.buttons = 0;
+                    pointerEmit(out, 0, 0, 0, 0, 0);
+                }
+            }
+            s.dragging = true;
+            s.tapEligible = false;
+            s.moved = true;
+            if (s.buttons != 1) {
+                s.buttons = 1;
+                pointerEmit(out, 1, 0, 0, 0, 0);
+                out.drags++;
+            }
+        }
+        s.fingers = (uint8_t)count;
+        s.avgX = avgX;
+        s.avgY = avgY;
+        for (unsigned i = 0; i < count; i++) {
+            s.ids[i] = ids[i];
+        }
+        return;
+    }
+
+    if (count > s.maxFingers) {
+        s.maxFingers = (uint8_t)count;
+    }
+    if (s.maxFingers > 2) {
+        s.tapEligible = false;
+    }
+
+    bool same = count == s.fingers;
+    for (unsigned i = 0; same && i < count; i++) {
+        same = ids[i] == s.ids[i];
+    }
+    if (!same) {
+        if (count == 2 && s.fingers == 1 && !s.moved && s.tapEligible) {
+            s.downX = avgX;
+            s.downY = avgY;
+        }
+        s.fingers = (uint8_t)count;
+        s.avgX = avgX;
+        s.avgY = avgY;
+        s.remX = s.remY = s.remScrollX = s.remScrollY = 0;
+        for (unsigned i = 0; i < count; i++) {
+            s.ids[i] = ids[i];
+        }
+        return;
+    }
+
+    const int32_t dx = avgX - s.avgX, dy = avgY - s.avgY;
+    s.avgX = avgX;
+    s.avgY = avgY;
+    const int32_t drift = abs32(avgX - s.downX) + abs32(avgY - s.downY);
+    if (drift > s.maxDrift) {
+        s.maxDrift = drift;
+    }
+
+    if (count == 1 && s.maxFingers == 1) {
+        if (!s.moved && s.maxDrift > kTapDeadzone) {
+            s.moved = true;
+        }
+        if (s.moved) {
+            s.remX += dx;
+            s.remY += dy;
+        }
+        if (s.maxDrift > kTapMoveMax) {
+            s.tapEligible = false;
+        }
+    } else if (count == 2 && !s.dragging) {
+        s.remScrollX += dx;
+        s.remScrollY += dy;
+        if (s.maxDrift > kTwoTapMoveMax) {
+            s.tapEligible = false;
+        }
+    } else if (count == 1 && s.dragging) {
+        s.remX += dx;
+        s.remY += dy;
+    }
+
+    const int32_t mx = pointerTake(s.remX, kPointerDiv, 32767);
+    const int32_t my = pointerTake(s.remY, kPointerDiv, 32767);
+    const int32_t sy = pointerTake(s.remScrollY, kScrollDiv, 127);
+    const int32_t sx = pointerTake(s.remScrollX, kScrollDiv, 127);
+    if (sx || sy) {
+        s.tapEligible = false;
+    }
+    if (s.pendingClickButton && (int32_t)(nowMs - s.releaseAtMs) >= 0) {
+        s.pendingClickButton = 0;
+    }
+    const uint8_t nextButtons = s.dragging ? 1u : s.pendingClickButton;
+    if (mx || my || sx || sy || nextButtons != s.buttons) {
+        s.buttons = nextButtons;
+        pointerEmit(out, s.buttons, mx, my, sy, sx);
+        if (mx || my) {
+            out.moves++;
+        }
+        if (sx || sy) {
+            out.scrolls++;
+        }
+    }
 }
 
 static inline bool heldAs(const Held &key, uint32_t wanted)
