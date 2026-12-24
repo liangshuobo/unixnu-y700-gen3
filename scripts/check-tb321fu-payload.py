@@ -59,10 +59,10 @@ DISPLAY_AUTORESET, ROW_AUTORESET = '480', '900'
 LOG_STAGES = ('7g-first', '7g', *ROW_STAGES)
 GMU_FIRMWARE = ('firmware/gmu_gen70900.bin', 0o644, 78588,
                 '9685f62c42543befcaee68d25355e16bf55cdb0d573bddcc9f6633f59eec3f72')
-SQE_FIRMWARE = ('firmware/gen70900_sqe.fw', 0o644, 85044,
-                'a739a1ef14e4418c5a1f1e1da444deb71aeeb4a31370ab41a4dddf378ab5683d')
+SQE_FIRMWARE = ('firmware/gen70900_sqe.fw', 0o644, 85364,
+                'f756bafe5f69a87161c7c53385386374a791861a574c244e845baba677993842')
 ZAP_FIRMWARE = ('firmware/gen70900_zap.mbn', 0o644, 12088,
-                'd0911cdaa1c3e16933cec5a8f6c7149c2921ec8439932089e481f7869a328b47')
+                'eb2d19ea686bd613d8225f71bb3038030de7d4c14247e7da4abcfeea3f3ce604')
 FIRMWARE_STAGES = {'7i-first': (GMU_FIRMWARE,), '7i': (GMU_FIRMWARE,), '7j-first': (GMU_FIRMWARE, SQE_FIRMWARE),
                    '7j': (GMU_FIRMWARE, SQE_FIRMWARE), '7k-first': (GMU_FIRMWARE, SQE_FIRMWARE, ZAP_FIRMWARE),
                    '7k': (GMU_FIRMWARE, SQE_FIRMWARE, ZAP_FIRMWARE),

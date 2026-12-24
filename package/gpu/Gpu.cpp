@@ -131,14 +131,14 @@ static const uint64_t kScmGpuInitRegs = 0x42002801, kScmIsAvailable = 0x42000601
 static const uint64_t kScmSmc64 = 0x40000000, kScmInterrupted = 1, kGpuInitRegs = 0x9;
 static const int64_t kScmBusy = -12;
 static const uint64_t kScmInterruptedWaitNs = 30ull * 1000 * 1000 * 1000;
-static const uint32_t kSqeMode = 0644, kSqeBytes = 85044;
+static const uint32_t kSqeMode = 0644, kSqeBytes = 85364;
 __attribute__((used)) static const char kSqeName[] = "firmware/gen70900_sqe.fw";
 __attribute__((used)) static const char kSqeSha256[] =
-    "a739a1ef14e4418c5a1f1e1da444deb71aeeb4a31370ab41a4dddf378ab5683d";
+    "f756bafe5f69a87161c7c53385386374a791861a574c244e845baba677993842";
 static const uint32_t kZapMode = 0644, kZapBytes = 12088;
 __attribute__((used)) static const char kZapName[] = "firmware/gen70900_zap.mbn";
 __attribute__((used)) static const char kZapSha256[] =
-    "d0911cdaa1c3e16933cec5a8f6c7149c2921ec8439932089e481f7869a328b47";
+    "eb2d19ea686bd613d8225f71bb3038030de7d4c14247e7da4abcfeea3f3ce604";
 static const uint64_t kZapBase = 0x9b09a000, kScmPasInit = 0x42000201;
 static const uint64_t kScmPasMem = 0x42000202, kScmPasAuth = 0x42000205, kScmPasAuthId = 0x02000205;
 static const uint32_t kZapRegion = 0x2000, kZapPas = 13, kPtLoad = 1, kMdtType = 0x07000000, kMdtHash = 0x02000000;
