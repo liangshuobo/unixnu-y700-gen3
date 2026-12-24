@@ -15,7 +15,7 @@ concurrency:
 env:
   DEVELOPER_DIR: /Applications/Xcode_26.6.app/Contents/Developer
   OS_PROFILE: macos-27.3-26C5035r
-  DATA_GIB: 237
+  DATA_GIB: 198
   RAM_DATA_GIB: 1
 
 jobs:

@@ -73,7 +73,7 @@ props = [
 
 [userdata]
 first_lba = 3613096
-last_lba = 70721959
+last_lba = 60884986
 lba_bytes = 4096
 
 [payload]
